@@ -116,17 +116,14 @@
   .path-os-title { font-size: 13px; font-weight: bold; color: var(--accent); margin: 12px 0 6px; }
   .path-os-title:first-child { margin-top: 0; }
 
-  /* 搜索高亮 */
   mark.hl { background: #ffe066; color: #333; padding: 0 2px; border-radius: 2px; }
   html.dark mark.hl { background: #b8860b; color: #fff; }
 
-  /* 示例按钮 */
   .demo-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 12px; padding-top: 12px; border-top: 1px dashed var(--border); }
   .demo-bar button { background: #2e7d32; }
   .demo-bar button:hover { background: #1b5e20; }
   .demo-bar .demo-hint { font-size: 12px; color: var(--faint); }
 
-  /* ---------- 移动端适配 ---------- */
   @media (max-width: 640px) {
     body { padding: 12px; }
     .panel { padding: 12px; }
@@ -246,12 +243,6 @@ let currentPaperIdx = 0;
 let checkedPapers = new Set();
 let currentKeyword = '';
 
-/* ===== 跨试卷题目级勾选状态 =====
-   selection[paperIdx] = {
-     secChecked: { [secIdx]: bool },
-     qChecked:   { [secIdx]: { [qIdx]: bool } }
-   }
-*/
 let selection = {};
 
 /* ---------- 主题 ---------- */
@@ -303,17 +294,21 @@ async function readEntries(entries) {
   const allFiles = [];
   for (const entry of entries) await traverse(entry, '', allFiles);
   const uploaded = {};
+  const fileTimes = {};
   for (const f of allFiles) {
     await new Promise(res => {
       const reader = new FileReader();
       reader.onload = ev => {
-        try { uploaded[f.path] = JSON.parse(ev.target.result); } catch (e) {}
+        try {
+          uploaded[f.path] = JSON.parse(ev.target.result);
+          if (f.file && f.file.lastModified) fileTimes[f.path] = f.file.lastModified;
+        } catch (e) {}
         res();
       };
       reader.readAsText(f.file, 'utf-8');
     });
   }
-  autoParse(uploaded);
+  autoParse(uploaded, fileTimes);
 }
 
 function traverse(entry, path, out) {
@@ -334,12 +329,16 @@ function handleFiles(files) {
   const list = Array.from(files);
   if (!list.length) return;
   const uploaded = {};
+  const fileTimes = {};
   let remaining = list.length;
   list.forEach(file => {
     const reader = new FileReader();
     reader.onload = e => {
-      try { uploaded[file.webkitRelativePath] = JSON.parse(e.target.result); } catch (err) {}
-      if (--remaining === 0) autoParse(uploaded);
+      try {
+        uploaded[file.webkitRelativePath] = JSON.parse(e.target.result);
+        if (file.lastModified) fileTimes[file.webkitRelativePath] = file.lastModified;
+      } catch (err) {}
+      if (--remaining === 0) autoParse(uploaded, fileTimes);
     };
     reader.readAsText(file, 'utf-8');
   });
@@ -366,7 +365,6 @@ searchInput.addEventListener('input', () => {
   renderCurrentPaper();
 });
 
-/* 初始化某套试卷的勾选状态（默认全选） */
 function initSelectionForPaper(paperIdx) {
   const paper = allPapers[paperIdx];
   if (!paper) return;
@@ -387,9 +385,9 @@ function initSelectionAll() {
   allPapers.forEach((_, i) => initSelectionForPaper(i));
 }
 
-function autoParse(uploaded) {
+function autoParse(uploaded, fileTimes) {
   try {
-    allPapers = parseAllPapers(uploaded);
+    allPapers = parseAllPapers(uploaded, fileTimes || {});
     if (!allPapers.length) throw new Error('未识别到任何试卷');
     checkedPapers = new Set(allPapers.map((_, i) => i));
     selection = {};
@@ -441,11 +439,9 @@ function renderPaperTabs() {
   });
 }
 
-/* ---------- 高亮辅助 ---------- */
 function escapeRegExp(s) {
   return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
-/* 先 escapeHtml，再按关键词插入 <mark> */
 function highlight(text) {
   const safe = escapeHtml(text);
   if (!currentKeyword) return safe;
@@ -457,7 +453,6 @@ function highlight(text) {
   }
 }
 
-/* ---------- 渲染当前试卷 ---------- */
 function renderCurrentPaper() {
   const data = allPapers[currentPaperIdx];
   if (!data) return;
@@ -477,7 +472,9 @@ function renderCurrentPaper() {
 
     const scoreText = sec.type === 'word'
       ? `${sec.questions.length} 题`
-      : `${sec.score} 分 · ${sec.questions.length} 题`;
+      : (sec.score === '' || sec.score === null || sec.score === undefined)
+        ? `${sec.questions.length} 题`
+        : `${sec.score} 分 · ${sec.questions.length} 题`;
 
     const header = document.createElement('div');
     header.className = 'section-header';
@@ -524,7 +521,6 @@ function renderCurrentPaper() {
       cb.addEventListener('change', e => {
         const checked = e.target.checked;
         sel.qChecked[si][qi] = checked;
-        // 同步 section 头部：全选 / 未选 / 部分
         const allQs = sec.questions;
         const checkedCount = allQs.reduce((n, _, idx) =>
           n + (sel.qChecked[si][idx] !== false ? 1 : 0), 0);
@@ -602,7 +598,6 @@ function renderCurrentPaper() {
     secDiv.appendChild(body);
     resultDiv.appendChild(secDiv);
 
-    // 渲染后根据实际勾选数刷新 section 头部状态
     const allQs = sec.questions;
     const checkedCount = allQs.reduce((n, _, idx) =>
       n + (sel.qChecked[si][idx] !== false ? 1 : 0), 0);
@@ -665,7 +660,6 @@ exportAnsBtn.addEventListener('click', () => {
   download(buildExport(true), `ETS_answers_${tsNow()}.txt`);
 });
 
-/* ---------- 导出（读取跨试卷勾选状态） ---------- */
 function isQChecked(pi, si, qi) {
   const sel = selection[pi];
   if (!sel) return true;
@@ -786,14 +780,14 @@ function infoArrayToMap(arr) {
   return map;
 }
 
-function mergeResList(resList) {
+function mergeResList(resList, paperId) {
   const merged = { exam_type_list: [] };
   if (!resList || !resList.length) return merged;
   const seen = new Set();
   resList.forEach(res => {
     if (!res || !res.exam_type_list) return;
     res.exam_type_list.forEach(et => {
-      const key = `${et.exam_type_name}|${et.exam_type_collect}|${et.exam_type_score}`;
+      const key = `${paperId}|${et.exam_type_name}|${et.exam_type_collect}|${et.exam_type_score}`;
       if (seen.has(key)) return;
       seen.add(key);
       merged.exam_type_list.push(et);
@@ -805,7 +799,21 @@ function mergeResList(resList) {
   return merged;
 }
 
-function parseAllPapers(uploaded) {
+/* 从 fileTimes 里找某个 content_<stid> 目录下文件的最早修改时间 */
+function getStidTime(paperId, stid, fileTimes) {
+  const prefix = `/${paperId}/content_${stid}/`;
+  const altPrefix = `${paperId}/content_${stid}/`;
+  let minT = Infinity;
+  Object.keys(fileTimes).forEach(k => {
+    if (k.includes(prefix) || k.includes(altPrefix)) {
+      const t = fileTimes[k];
+      if (t && t < minT) minT = t;
+    }
+  });
+  return minT === Infinity ? 0 : minT;
+}
+
+function parseAllPapers(uploaded, fileTimes) {
   const files = Object.keys(uploaded);
 
   const paperIds = new Set();
@@ -856,11 +864,17 @@ function parseAllPapers(uploaded) {
     const g = paperGroups[paperId];
     if (!g.resList.length) return;
 
-    const res = mergeResList(g.resList);
+    const res = mergeResList(g.resList, paperId);
     if (!res.exam_type_list.length) return;
 
     const stidMap = g.files;
-    const allStids = Object.keys(stidMap).sort((a, b) => Number(a) - Number(b));
+    // 按文件夹修改时间升序；时间相同或拿不到时回退到 stid 数值
+    const allStids = Object.keys(stidMap).sort((a, b) => {
+      const ta = getStidTime(paperId, a, fileTimes || {});
+      const tb = getStidTime(paperId, b, fileTimes || {});
+      if (ta !== tb) return ta - tb;
+      return Number(a) - Number(b);
+    });
 
     const structQueues = {};
     allStids.forEach(s => {
@@ -880,15 +894,22 @@ function parseAllPapers(uploaded) {
         usedStids.add(s);
         return s;
       }
-      for (const s of allStids) {
-        if (!usedStids.has(s)) { usedStids.add(s); return s; }
+      if (!needStruct) {
+        for (const s of allStids) {
+          if (!usedStids.has(s)) { usedStids.add(s); return s; }
+        }
       }
-      return '?';
+      return null;
     }
+
+    // 记录 res.json 声明过的题型名，补漏时优先复用
+    const declaredTypeNames = new Set();
+    res.exam_type_list.forEach(et => declaredTypeNames.add(et.exam_type_name));
 
     res.exam_type_list.forEach(et => {
       (et.exam_list || []).forEach(exam => {
         const stid = pickStid(et.exam_type_collect);
+        if (!stid) return;
         const data = stidMap[stid] || {};
         const content = data.content || data.content2 || {};
         const structure = content.structure_type || et.exam_type_collect;
@@ -999,6 +1020,49 @@ function parseAllPapers(uploaded) {
       });
     });
 
+    /* ===== 补漏：未被 res.json 消费的 content_* 目录，正常挂成 section ===== */
+    allStids.forEach(stid => {
+      if (usedStids.has(stid)) return;
+      const data = stidMap[stid] || {};
+      const content = data.content || data.content2 || {};
+      const info = content.info || {};
+      const infoFileMap = infoArrayToMap(data.info);
+
+      const qList = info.question || content.question || [];
+      if (!qList.length) return;
+
+      const original = stripHtml(info.value || infoFileMap.value || '');
+
+      // 题型名：优先用 res.json 里已声明、且与当前 structure 匹配的第一个名字
+      let secName = '回答问题';
+      const structure = content.structure_type || 'collector.role';
+      for (const et of res.exam_type_list) {
+        if (et.exam_type_collect === structure) {
+          secName = et.exam_type_name;
+          break;
+        }
+      }
+
+      const sec = {
+        name: secName,
+        score: '',
+        type: 'role',
+        questions: [],
+        stid: stid
+      };
+
+      qList.forEach(q => {
+        const askClean = cleanAsk(q.ask || '');
+        const answers = (q.std || []).slice(0, 5).map(s => stripHtml(s.value));
+        sec.questions.push({ ask: askClean, answers, original });
+      });
+
+      if (sec.questions.length) {
+        sections.push(sec);
+        usedStids.add(stid);
+      }
+    });
+
     const mergedSections = [];
     let pendingWordSec = null;
     sections.forEach(sec => {
@@ -1029,7 +1093,6 @@ function parseAllPapers(uploaded) {
   return papers;
 }
 
-/* 清洗提问文本：去掉「请你准备第X个问题。」和行首编号 */
 function cleanAsk(ask) {
   let s = stripHtml(ask);
   s = s.split('\n')
