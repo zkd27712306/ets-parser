@@ -1082,6 +1082,87 @@ function parseAllPapers(uploaded, fileTimes) {
       }
     });
 
+    // 按题型固定优先级排序
+    const TYPE_ORDER = { word: 0, essay: 1, dialogue: 2, read: 3, picture: 4, role: 5 };
+    mergedSections.sort((a, b) => {
+      const oa = TYPE_ORDER[a.type] !== undefined ? TYPE_ORDER[a.type] : 99;
+      const ob = TYPE_ORDER[b.type] !== undefined ? TYPE_ORDER[b.type] : 99;
+      return oa - ob;
+    });
+
+    let totalQ = 0;
+    mergedSections.forEach(s => totalQ += s.questions.length);
+
+    if (mergedSections.length) {
+      papers.push({ paperId, sections: mergedSections, totalQuestions: totalQ });
+    }
+  });
+
+  return papers;
+}
+
+    /* ===== 补漏 ===== */
+    allStids.forEach(stid => {
+      if (usedStids.has(stid)) return;
+      const data = stidMap[stid] || {};
+      const content = data.content || data.content2 || {};
+      const info = content.info || {};
+      const infoFileMap = infoArrayToMap(data.info);
+
+      const qList = info.question || content.question || [];
+      if (!qList.length) return;
+
+      const original = stripHtml(info.value || infoFileMap.value || '');
+
+      // 题型名：优先用 res.json 里已声明、且与当前 structure 匹配的第一个名字
+      let secName = '回答问题';
+      const structure = content.structure_type || 'collector.role';
+      for (const et of res.exam_type_list) {
+        if (et.exam_type_collect === structure) {
+          secName = et.exam_type_name;
+          break;
+        }
+      }
+
+      const sec = {
+        name: secName,
+        score: '',
+        type: 'role',
+        questions: [],
+        stid: stid
+      };
+
+      qList.forEach(q => {
+        const askClean = cleanAsk(q.ask || '');
+        const answers = (q.std || []).slice(0, 5).map(s => stripHtml(s.value));
+        sec.questions.push({ ask: askClean, answers, original });
+      });
+
+      if (sec.questions.length) {
+        sections.push(sec);
+        usedStids.add(stid);
+      }
+    });
+
+    const mergedSections = [];
+    let pendingWordSec = null;
+    sections.forEach(sec => {
+      if (sec.type === 'word') {
+        if (pendingWordSec) {
+          pendingWordSec.questions.push(...sec.questions);
+          if (typeof pendingWordSec.score === 'number' && typeof sec.score === 'number') {
+            pendingWordSec.score += sec.score;
+          }
+        } else {
+          pendingWordSec = { ...sec, questions: sec.questions.slice() };
+          mergedSections.push(pendingWordSec);
+        }
+      } else {
+        pendingWordSec = null;
+        mergedSections.push(sec);
+      }
+    });
+
     let totalQ = 0;
     mergedSections.forEach(s => totalQ += s.questions.length);
 
