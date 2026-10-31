@@ -981,6 +981,169 @@ function parseAllPapers(uploaded, fileTimes) {
                 ask: `第 ${item.seq} 句`,
                 text: (item.text || '').trim(),
                 translate: item.translate || ''
+              });function parseAllPapers(uploaded, fileTimes) {
+  const files = Object.keys(uploaded);
+
+  const paperIds = new Set();
+  files.forEach(k => {
+    const parts = splitPath(k);
+    for (let i = 0; i < parts.length; i++) {
+      if (isStructDir(parts[i]) && i >= 1) {
+        paperIds.add(parts[i - 1]);
+      }
+    }
+  });
+
+  const paperGroups = {};
+  paperIds.forEach(id => { paperGroups[id] = { files: {}, resList: [] }; });
+
+  files.forEach(k => {
+    const parts = splitPath(k);
+    const fname = parts[parts.length - 1];
+    const dir = parts[parts.length - 2];
+
+    let paperId = null;
+    for (let i = 0; i < parts.length; i++) {
+      if (isStructDir(parts[i]) && i >= 1) {
+        const candidate = parts[i - 1];
+        if (paperIds.has(candidate)) { paperId = candidate; break; }
+      }
+    }
+    if (!paperId) return;
+
+    if (fname === 'res.json') {
+      paperGroups[paperId].resList.push(uploaded[k]);
+      return;
+    }
+
+    if (/^content_\d+$/.test(dir)) {
+      const stid = dir.replace('content_', '');
+      if (!paperGroups[paperId].files[stid]) paperGroups[paperId].files[stid] = {};
+      const json = uploaded[k];
+      if (fname.startsWith('content2')) paperGroups[paperId].files[stid].content2 = json;
+      else if (fname.startsWith('content')) paperGroups[paperId].files[stid].content = json;
+      else if (fname.startsWith('info')) paperGroups[paperId].files[stid].info = json;
+    }
+  });
+
+  const papers = [];
+
+  Object.keys(paperGroups).sort().forEach(paperId => {
+    const g = paperGroups[paperId];
+    if (!g.resList.length) return;
+
+    const res = mergeResList(g.resList, paperId);
+    if (!res.exam_type_list.length) return;
+
+    const stidMap = g.files;
+    const allStids = Object.keys(stidMap).sort((a, b) => {
+      const ta = getStidTime(paperId, a, fileTimes || {});
+      const tb = getStidTime(paperId, b, fileTimes || {});
+      if (ta !== tb) return ta - tb;
+      return Number(a) - Number(b);
+    });
+
+    const structQueues = {};
+    allStids.forEach(s => {
+      const c = stidMap[s].content || stidMap[s].content2 || {};
+      const st = c.structure_type;
+      if (!st) return;
+      if (!structQueues[st]) structQueues[st] = [];
+      structQueues[st].push(s);
+    });
+
+    const usedStids = new Set();
+    const sections = [];
+
+    function pickStid(needStruct) {
+      if (needStruct && structQueues[needStruct] && structQueues[needStruct].length) {
+        const s = structQueues[needStruct].shift();
+        usedStids.add(s);
+        return s;
+      }
+      if (!needStruct) {
+        for (const s of allStids) {
+          if (!usedStids.has(s)) { usedStids.add(s); return s; }
+        }
+      }
+      return null;
+    }
+
+    res.exam_type_list.forEach(et => {
+      (et.exam_list || []).forEach(exam => {
+        const stid = pickStid(et.exam_type_collect);
+        if (!stid) return;
+        const data = stidMap[stid] || {};
+        const content = data.content || data.content2 || {};
+        const structure = content.structure_type || et.exam_type_collect;
+        const info = content.info || {};
+        const infoFileMap = infoArrayToMap(data.info);
+
+        let original = '';
+        if (info.value && (structure === 'collector.role' || structure === 'collector.3q5a')) {
+          original = stripHtml(info.value);
+        }
+
+        const sec = {
+          name: et.exam_type_name,
+          score: et.exam_type_score,
+          type: 'role',
+          questions: [],
+          stid: stid
+        };
+
+        if (structure === 'collector.read') {
+          sec.type = 'read';
+          sec.questions.push({
+            ask: '朗读短文',
+            text: stripHtml(info.value || infoFileMap.value || ''),
+            original: ''
+          });
+        } else if (structure === 'collector.picture') {
+          sec.type = 'picture';
+          const keypoint = stripHtml(info.keypoint || infoFileMap.keypoint || '');
+          const text = stripHtml(info.value || infoFileMap.value || '');
+          sec.questions.push({
+            ask: '短文复述',
+            keypoint: keypoint,
+            text: text,
+            original: ''
+          });
+        } else if (structure === 'collector.word') {
+          sec.type = 'word';
+          sec.questions.push({
+            ask: '单词跟读',
+            word: stripHtml(info.value || infoFileMap.value || ''),
+            translate: stripHtml(info.translate || infoFileMap.translate || ''),
+            syllable: stripHtml(infoFileMap.syllable || info.syllable || '')
+          });
+        } else if (structure === 'collector.repeat_essay') {
+          sec.type = 'essay';
+          const sublist = info.sublist || [];
+          if (sublist.length) {
+            sublist.forEach(item => {
+              sec.questions.push({
+                ask: `第 ${item.seq} 句`,
+                text: (item.text || '').trim(),
+                translate: item.translate || ''
+              });
+            });
+          } else {
+            sec.questions.push({
+              ask: '短文跟读',
+              text: stripHtml(info.value || infoFileMap.value || ''),
+              translate: stripHtml(info.translate || infoFileMap.translate || '')
+            });
+          }
+        } else if (structure === 'collector.repeat_dialogue') {
+          sec.type = 'dialogue';
+          const sublist = info.sublist || [];
+          if (sublist.length) {
+            sublist.forEach(item => {
+              sec.questions.push({
+                ask: `第 ${item.seq} 句`,
+                text: (item.text || '').trim(),
+                translate: item.translate || ''
               });
             });
           } else {
@@ -1033,7 +1196,6 @@ function parseAllPapers(uploaded, fileTimes) {
 
       const original = stripHtml(info.value || infoFileMap.value || '');
 
-      // 题型名：优先用 res.json 里已声明、且与当前 structure 匹配的第一个名字
       let secName = '回答问题';
       const structure = content.structure_type || 'collector.role';
       for (const et of res.exam_type_list) {
@@ -1082,7 +1244,7 @@ function parseAllPapers(uploaded, fileTimes) {
       }
     });
 
-    // 按题型固定优先级排序
+    // 按题型固定优先级排序：单词 → 短文跟读 → 对话跟读 → 朗读 → 短文复述 → 回答问题
     const TYPE_ORDER = { word: 0, essay: 1, dialogue: 2, read: 3, picture: 4, role: 5 };
     mergedSections.sort((a, b) => {
       const oa = TYPE_ORDER[a.type] !== undefined ? TYPE_ORDER[a.type] : 99;
@@ -1100,69 +1262,7 @@ function parseAllPapers(uploaded, fileTimes) {
 
   return papers;
 }
-
-    /* ===== 补漏 ===== */
-    allStids.forEach(stid => {
-      if (usedStids.has(stid)) return;
-      const data = stidMap[stid] || {};
-      const content = data.content || data.content2 || {};
-      const info = content.info || {};
-      const infoFileMap = infoArrayToMap(data.info);
-
-      const qList = info.question || content.question || [];
-      if (!qList.length) return;
-
-      const original = stripHtml(info.value || infoFileMap.value || '');
-
-      // 题型名：优先用 res.json 里已声明、且与当前 structure 匹配的第一个名字
-      let secName = '回答问题';
-      const structure = content.structure_type || 'collector.role';
-      for (const et of res.exam_type_list) {
-        if (et.exam_type_collect === structure) {
-          secName = et.exam_type_name;
-          break;
-        }
-      }
-
-      const sec = {
-        name: secName,
-        score: '',
-        type: 'role',
-        questions: [],
-        stid: stid
-      };
-
-      qList.forEach(q => {
-        const askClean = cleanAsk(q.ask || '');
-        const answers = (q.std || []).slice(0, 5).map(s => stripHtml(s.value));
-        sec.questions.push({ ask: askClean, answers, original });
-      });
-
-      if (sec.questions.length) {
-        sections.push(sec);
-        usedStids.add(stid);
-      }
-    });
-
-    const mergedSections = [];
-    let pendingWordSec = null;
-    sections.forEach(sec => {
-      if (sec.type === 'word') {
-        if (pendingWordSec) {
-          pendingWordSec.questions.push(...sec.questions);
-          if (typeof pendingWordSec.score === 'number' && typeof sec.score === 'number') {
-            pendingWordSec.score += sec.score;
-          }
-        } else {
-          pendingWordSec = { ...sec, questions: sec.questions.slice() };
-          mergedSections.push(pendingWordSec);
-        }
-      } else {
-        pendingWordSec = null;
-        mergedSections.push(sec);
-      }
-    });
-
+              
     let totalQ = 0;
     mergedSections.forEach(s => totalQ += s.questions.length);
 
