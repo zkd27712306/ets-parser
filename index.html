@@ -908,125 +908,136 @@ function parseAllPapers(uploaded, fileTimes) {
 
     res.exam_type_list.forEach(et => {
       (et.exam_list || []).forEach(exam => {
-        const stid = pickStid(et.exam_type_collect);
-        if (!stid) return;
-        const data = stidMap[stid] || {};
-        const content = data.content || data.content2 || {};
-        const structure = content.structure_type || et.exam_type_collect;
-        const info = content.info || {};
-        const infoFileMap = infoArrayToMap(data.info);
-
-        let original = '';
-        if (info.value && (structure === 'collector.role' || structure === 'collector.3q5a')) {
-          original = stripHtml(info.value);
-        }
-
-        const sec = {
-          name: et.exam_type_name,
-          score: et.exam_type_score,
-          type: 'role',
-          questions: [],
-          stid: stid
-        };
-
-        if (structure === 'collector.read') {
-          sec.type = 'read';
-          sec.questions.push({
-            ask: '朗读短文',
-            text: stripHtml(info.value || infoFileMap.value || ''),
-            original: ''
-          });
-        } else if (structure === 'collector.picture') {
-          sec.type = 'picture';
-          const keypoint = stripHtml(info.keypoint || infoFileMap.keypoint || '');
-          const text = stripHtml(info.value || infoFileMap.value || '');
-          sec.questions.push({
-            ask: '短文复述',
-            keypoint: keypoint,
-            text: text,
-            original: ''
-          });
-        } else if (structure === 'collector.word') {
-          sec.type = 'word';
-          sec.questions.push({
-            ask: '单词跟读',
-            word: stripHtml(info.value || infoFileMap.value || ''),
-            translate: stripHtml(info.translate || infoFileMap.translate || ''),
-            syllable: stripHtml(infoFileMap.syllable || info.syllable || '')
-          });
-        } else if (structure === 'collector.repeat_essay') {
-          sec.type = 'essay';
-          const sublist = info.sublist || [];
-          if (sublist.length) {
-            sublist.forEach(item => {
-              sec.questions.push({
-                ask: `第 ${item.seq} 句`,
-                text: (item.text || '').trim(),
-                translate: item.translate || ''
-              });
-            });
-          } else {
-            sec.questions.push({
-              ask: '短文跟读',
-              text: stripHtml(info.value || infoFileMap.value || ''),
-              translate: stripHtml(info.translate || infoFileMap.translate || '')
-            });
+        // collector.read 可能对应多个 content_<stid>，全部取出
+        let stids = [];
+        if (et.exam_type_collect === 'collector.read') {
+          while (structQueues['collector.read'] && structQueues['collector.read'].length) {
+            const s = structQueues['collector.read'].shift();
+            usedStids.add(s);
+            stids.push(s);
           }
-        } else if (structure === 'collector.repeat_dialogue') {
-          sec.type = 'dialogue';
-          const sublist = info.sublist || [];
-          if (sublist.length) {
-            sublist.forEach(item => {
-              sec.questions.push({
-                ask: `第 ${item.seq} 句`,
-                text: (item.text || '').trim(),
-                translate: item.translate || ''
-              });
-            });
-          } else {
-            sec.questions.push({
-              ask: '对话跟读',
-              text: stripHtml(info.value || infoFileMap.value || ''),
-              translate: stripHtml(info.translate || infoFileMap.translate || '')
-            });
-          }
-        } else if (structure === 'collector.3q5a') {
-          sec.type = 'role';
-          (info.question || []).forEach(q => {
-            const askClean = cleanAsk(q.ask || '');
-            const answers = (q.std || []).slice(0, 5).map(s => stripHtml(s.value));
-            sec.questions.push({ ask: askClean, answers, original });
-          });
         } else {
-          sec.type = 'role';
-          const qList = info.question || content.question || [];
-          if (qList && qList.length) {
-            qList.forEach(q => {
-              const askClean = cleanAsk(q.ask || '');
-              const answers = (q.std || []).slice(0, 5).map(s => stripHtml(s.value));
-              sec.questions.push({ ask: askClean, answers, original });
-            });
-          } else if (info.value) {
-            sec.questions.push({
-              ask: '内容',
-              answers: [stripHtml(info.value)]
-            });
-          }
+          const s = pickStid(et.exam_type_collect);
+          if (s) stids.push(s);
         }
+        if (!stids.length) return;
 
-        if (sec.questions.length) {
-          sections.push(sec);
-        }
+        stids.forEach(stid => {
+          const data = stidMap[stid] || {};
+          const content = data.content || data.content2 || {};
+          const structure = content.structure_type || et.exam_type_collect;
+          const contentInfoMap = infoArrayToMap(content.info);
+          const info = Object.assign({}, contentInfoMap,
+            (content.info && !Array.isArray(content.info)) ? content.info : {});
+          const infoFileMap = infoArrayToMap(data.info);
+          const mergedInfo = Object.assign({}, info, infoFileMap);
+
+          let original = '';
+          if (mergedInfo.value && (structure === 'collector.role' || structure === 'collector.3q5a')) {
+            original = stripHtml(mergedInfo.value);
+          }
+
+          const sec = {
+            name: et.exam_type_name,
+            score: et.exam_type_score,
+            type: 'role',
+            questions: [],
+            stid: stid
+          };
+
+          if (structure === 'collector.read') {
+            sec.type = 'read';
+            sec.questions.push({
+              ask: '朗读短文',
+              text: stripHtml(mergedInfo.value || ''),
+              original: ''
+            });
+          } else if (structure === 'collector.picture') {
+            sec.type = 'picture';
+            sec.questions.push({
+              ask: '短文复述',
+              keypoint: stripHtml(mergedInfo.keypoint || ''),
+              text: stripHtml(mergedInfo.value || ''),
+              original: ''
+            });
+          } else if (structure === 'collector.word') {
+            sec.type = 'word';
+            sec.questions.push({
+              ask: '单词跟读',
+              word: stripHtml(mergedInfo.value || ''),
+              translate: stripHtml(mergedInfo.translate || ''),
+              syllable: stripHtml(mergedInfo.syllable || '')
+            });
+          } else if (structure === 'collector.repeat_essay') {
+            sec.type = 'essay';
+            const sublist = mergedInfo.sublist || [];
+            if (sublist.length) {
+              sublist.forEach(item => sec.questions.push({
+                ask: `第 ${item.seq} 句`,
+                text: (item.text || '').trim(),
+                translate: item.translate || ''
+              }));
+            } else {
+              sec.questions.push({
+                ask: '短文跟读',
+                text: stripHtml(mergedInfo.value || ''),
+                translate: stripHtml(mergedInfo.translate || '')
+              });
+            }
+          } else if (structure === 'collector.repeat_dialogue') {
+            sec.type = 'dialogue';
+            const sublist = mergedInfo.sublist || [];
+            if (sublist.length) {
+              sublist.forEach(item => sec.questions.push({
+                ask: `第 ${item.seq} 句`,
+                text: (item.text || '').trim(),
+                translate: item.translate || ''
+              }));
+            } else {
+              sec.questions.push({
+                ask: '对话跟读',
+                text: stripHtml(mergedInfo.value || ''),
+                translate: stripHtml(mergedInfo.translate || '')
+              });
+            }
+          } else if (structure === 'collector.3q5a') {
+            sec.type = 'role';
+            (mergedInfo.question || []).forEach(q => {
+              sec.questions.push({
+                ask: cleanAsk(q.ask || ''),
+                answers: (q.std || []).slice(0, 5).map(s => stripHtml(s.value)),
+                original
+              });
+            });
+          } else {
+            sec.type = 'role';
+            const qList = mergedInfo.question || content.question || [];
+            if (qList.length) {
+              qList.forEach(q => sec.questions.push({
+                ask: cleanAsk(q.ask || ''),
+                answers: (q.std || []).slice(0, 5).map(s => stripHtml(s.value)),
+                original
+              }));
+            } else if (mergedInfo.value) {
+              sec.questions.push({ ask: '内容', answers: [stripHtml(mergedInfo.value)] });
+            }
+          }
+
+          if (sec.questions.length) sections.push(sec);
+        });
       });
     });
-
+    
     /* ===== 补漏 ===== */
     allStids.forEach(stid => {
       if (usedStids.has(stid)) return;
       const data = stidMap[stid] || {};
       const content = data.content || data.content2 || {};
-      const info = content.info || {};
+      const contentInfoMap = infoArrayToMap(content.info);
+      const info = Object.assign({}, contentInfoMap,
+        (content.info && !Array.isArray(content.info)) ? content.info : {});
       const infoFileMap = infoArrayToMap(data.info);
+      const mergedInfo = Object.assign({}, info, infoFileMap);
 
       const qList = info.question || content.question || [];
       if (!qList.length) return;
