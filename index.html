@@ -124,6 +124,9 @@
   .demo-bar button:hover { background: #1b5e20; }
   .demo-bar .demo-hint { font-size: 12px; color: var(--faint); }
 
+  .paper-tab.global-match { border-color: #f39c12; }
+  .paper-tab.global-match::after { content: "🔍"; font-size: 10px; margin-left: 2px; }
+
   @media (max-width: 640px) {
     body { padding: 12px; }
     .panel { padding: 12px; }
@@ -208,7 +211,7 @@
     <span class="meta" id="metaInfo"></span>
   </div>
   <div class="search-bar" id="searchBar" style="display:none;">
-    <input type="text" id="searchInput" placeholder="🔍 搜索题目关键词（如 panda、bike、library）…">
+    <input type="text" id="searchInput" placeholder="🔍 全局搜索（自动跨试卷匹配）…">
     <span class="count" id="searchCount"></span>
   </div>
 </div>
@@ -242,7 +245,6 @@ let allPapers = [];
 let currentPaperIdx = 0;
 let checkedPapers = new Set();
 let currentKeyword = '';
-
 let selection = {};
 
 /* ---------- 主题 ---------- */
@@ -362,8 +364,18 @@ clearBtn.addEventListener('click', () => {
 
 searchInput.addEventListener('input', () => {
   currentKeyword = searchInput.value.trim().toLowerCase();
+  renderPaperTabs();
   renderCurrentPaper();
 });
+
+// 判断某套试卷是否含有关键词
+function paperHasKeyword(paperIdx, kw) {
+  const paper = allPapers[paperIdx];
+  if (!paper) return false;
+  return paper.sections.some(sec =>
+    sec.questions.some(q => buildSearchText(sec.type, q).includes(kw))
+  );
+}
 
 function initSelectionForPaper(paperIdx) {
   const paper = allPapers[paperIdx];
@@ -413,6 +425,10 @@ function renderPaperTabs() {
   allPapers.forEach((p, i) => {
     const tab = document.createElement('div');
     tab.className = 'paper-tab' + (i === currentPaperIdx ? ' active' : '');
+    // 如果当前有关键词且该试卷匹配，添加全局匹配样式
+    if (currentKeyword && paperHasKeyword(i, currentKeyword)) {
+      tab.classList.add('global-match');
+    }
     const cb = document.createElement('input');
     cb.type = 'checkbox';
     cb.checked = checkedPapers.has(i);
@@ -503,11 +519,8 @@ function renderCurrentPaper() {
 
     sec.questions.forEach((q, qi) => {
       totalCount++;
-      if (currentKeyword) {
-        const hay = buildSearchText(sec.type, q);
-        if (!hay.includes(currentKeyword)) return;
-      }
-      hitCount++;
+      const isHit = !currentKeyword || buildSearchText(sec.type, q).includes(currentKeyword);
+      if (isHit) hitCount++;
 
       const qDiv = document.createElement('div');
       qDiv.className = 'q';
@@ -606,7 +619,16 @@ function renderCurrentPaper() {
   });
 
   if (currentKeyword) {
-    searchCount.textContent = `命中 ${hitCount} / ${totalCount} 题`;
+    let globalHit = 0, globalTotal = 0;
+    allPapers.forEach((p, pi) => {
+      p.sections.forEach((sec, si) => {
+        sec.questions.forEach(q => {
+          globalTotal++;
+          if (buildSearchText(sec.type, q).includes(currentKeyword)) globalHit++;
+        });
+      });
+    });
+    searchCount.textContent = `全局命中 ${globalHit} / ${globalTotal} 题 ｜ 当前试卷 ${hitCount} / ${totalCount} 题`;
   } else {
     searchCount.textContent = `共 ${totalCount} 题`;
   }
@@ -799,7 +821,6 @@ function mergeResList(resList, paperId) {
   return merged;
 }
 
-/* 从 fileTimes 里找某个 content_<stid> 目录下文件的最早修改时间 */
 function getStidTime(paperId, stid, fileTimes) {
   const prefix = `/${paperId}/content_${stid}/`;
   const altPrefix = `${paperId}/content_${stid}/`;
@@ -868,7 +889,6 @@ function parseAllPapers(uploaded, fileTimes) {
     if (!res.exam_type_list.length) return;
 
     const stidMap = g.files;
-    // 按文件夹修改时间升序；时间相同或拿不到时回退到 stid 数值
     const allStids = Object.keys(stidMap).sort((a, b) => {
       const ta = getStidTime(paperId, a, fileTimes || {});
       const tb = getStidTime(paperId, b, fileTimes || {});
@@ -902,13 +922,8 @@ function parseAllPapers(uploaded, fileTimes) {
       return null;
     }
 
-    // 记录 res.json 声明过的题型名，补漏时优先复用
-    const declaredTypeNames = new Set();
-    res.exam_type_list.forEach(et => declaredTypeNames.add(et.exam_type_name));
-
     res.exam_type_list.forEach(et => {
       (et.exam_list || []).forEach(exam => {
-        // collector.read 可能对应多个 content_<stid>，全部取出
         let stids = [];
         if (et.exam_type_collect === 'collector.read') {
           while (structQueues['collector.read'] && structQueues['collector.read'].length) {
@@ -1044,7 +1059,6 @@ function parseAllPapers(uploaded, fileTimes) {
 
       const original = stripHtml(info.value || infoFileMap.value || '');
 
-      // 题型名：优先用 res.json 里已声明、且与当前 structure 匹配的第一个名字
       let secName = '回答问题';
       const structure = content.structure_type || 'collector.role';
       for (const et of res.exam_type_list) {
@@ -1093,7 +1107,6 @@ function parseAllPapers(uploaded, fileTimes) {
       }
     });
 
-    // 按题型固定优先级排序：单词 → 短文跟读 → 对话跟读 → 朗读 → 回答问题 → 短文复述
     const TYPE_ORDER = { word: 0, essay: 1, dialogue: 2, read: 3, role: 4, picture: 5 };
     mergedSections.sort((a, b) => {
       const oa = TYPE_ORDER[a.type] !== undefined ? TYPE_ORDER[a.type] : 99;
